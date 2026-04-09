@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Bro-Paint Online</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <style>
+        :root { --neon: #00ff88; --bg: #050505; --glass: rgba(25, 25, 25, 0.85); --text: #eee; }
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; outline: none; }
+        body { margin: 0; background: var(--bg); color: var(--text); font-family: 'Segoe UI', sans-serif; height: 100vh; overflow: hidden; }
+
+        /* LOBİ */
+        #lobby { position: fixed; inset: 0; background: rgba(0,0,0,0.95); display: flex; align-items: center; justify-content: center; z-index: 1000; backdrop-filter: blur(20px); transition: 0.5s; }
+        .lobby-card { background: #111; padding: 40px; border-radius: 30px; border: 1px solid #333; text-align: center; width: 90%; max-width: 400px; }
+        .lobby-card h1 { font-weight: 900; letter-spacing: 5px; color: var(--neon); text-shadow: 0 0 10px var(--neon); }
+        .lobby-card input { width: 100%; padding: 15px; border-radius: 12px; border: 1px solid #333; background: #1a1a1a; color: white; margin: 20px 0; text-align: center; }
+        .lobby-card button { width: 100%; padding: 15px; border-radius: 12px; border: none; background: var(--neon); color: black; font-weight: bold; cursor: pointer; }
+
+        /* APP */
+        #app { display: none; flex-direction: column; height: 100vh; }
+        .header { padding: 10px 20px; display: flex; justify-content: space-between; align-items: center; background: var(--glass); z-index: 10; }
+        .canvas-container { flex: 1; position: relative; background: #000; }
+        canvas { display: block; touch-action: none; }
+
+        /* DOCK */
+        .dock-container { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); width: 95%; max-width: 500px; z-index: 100; }
+        .dock { background: var(--glass); backdrop-filter: blur(15px); padding: 10px; border-radius: 50px; border: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-around; align-items: center; }
+        .tool { opacity: 0.5; color: white; display: flex; flex-direction: column; align-items: center; cursor: pointer; }
+        .tool.active { opacity: 1; color: var(--neon); }
+        .tool i { font-size: 1.2rem; }
+        .tool span { font-size: 0.6rem; text-transform: uppercase; }
+
+        #settingsPanel { position: absolute; bottom: 80px; left: 50%; transform: translateX(-50%); background: var(--glass); padding: 15px; border-radius: 20px; display: none; gap: 10px; align-items: center; border: 1px solid #333; }
+        #settingsPanel.show { display: flex; }
+    </style>
+</head>
+<body>
+
+    <div id="lobby">
+        <div class="lobby-card">
+            <h1>BRO<span>PAINT</span></h1>
+            <input type="text" id="roomName" placeholder="Oda Adı (örn: tayfa)">
+            <button onclick="startApp()">BAĞLAN</button>
+        </div>
+    </div>
+
+    <div id="app">
+        <div class="header">
+            <div style="font-weight:900">BRO<span style="color:var(--neon)">P</span></div>
+            <div id="status" style="font-size: 0.7rem; color: #555;">BAĞLANILIYOR...</div>
+            <button onclick="location.reload()" style="background:none; border:1px solid #ff4d4d; color:#ff4d4d; border-radius:10px; padding:2px 10px;">ÇIK</button>
+        </div>
+
+        <div class="canvas-container">
+            <canvas id="mainCanvas"></canvas>
+        </div>
+
+        <div class="dock-container">
+            <div id="settingsPanel">
+                <input type="range" id="sizeInput" min="1" max="50" value="10">
+                <input type="color" id="colorInput" value="#00ff88">
+            </div>
+            <div class="dock">
+                <div class="tool" onclick="document.getElementById('settingsPanel').classList.toggle('show')">
+                    <i class="fas fa-sliders-h"></i><span>AYAR</span>
+                </div>
+                <div class="tool active" onclick="setMode('pen', this)"><i class="fas fa-pen"></i><span>KALEM</span></div>
+                <div class="tool" onclick="setMode('neon', this)"><i class="fas fa-magic"></i><span>NEON</span></div>
+                <div class="tool" onclick="setMode('rainbow', this)"><i class="fas fa-rainbow"></i><span>GÖK</span></div>
+                <div class="tool" onclick="setMode('spray', this)"><i class="fas fa-spray-can"></i><span>SPREY</span></div>
+                <div class="tool" style="color:#ff4d4d; opacity:1" onclick="clearCanvas()"><i class="fas fa-trash"></i><span>SİL</span></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- AYARLAR ---
+        const SERVER_URL = "BURAYA_RENDER_LINKINI_YAZ"; 
+        
+        const canvas = document.getElementById('mainCanvas');
+        const ctx = canvas.getContext('2d');
+        let drawing = false;
+        let mode = 'pen';
+        let currentRoom = "";
+        let socket;
+        let hue = 0;
+
+        function startApp() {
+            currentRoom = document.getElementById('roomName').value;
+            if(!currentRoom) return alert("Oda adı yaz bro!");
+            
+            document.getElementById('lobby').style.display = 'none';
+            document.getElementById('app').style.display = 'flex';
+            
+            setupCanvas();
+            initSocket();
+        }
+
+        function setupCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight - 60;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+        }
+
+        function initSocket() {
+            if(SERVER_URL.includes("RENDER")) {
+                document.getElementById('status').innerText = "OFFLINE MODE";
+                return;
+            }
+            socket = io(SERVER_URL);
+            socket.emit('join-room', currentRoom);
+            document.getElementById('status').innerText = "ONLINE: " + currentRoom;
+            socket.on('drawing', (data) => drawRemote(data));
+        }
+
+        function setMode(m, el) {
+            mode = m;
+            document.querySelectorAll('.tool').forEach(t => t.classList.remove('active'));
+            el.classList.add('active');
+        }
+
+        function draw(e) {
+            if(!drawing) return;
+            const pos = {
+                x: (e.touches ? e.touches[0].clientX : e.clientX),
+                y: (e.touches ? e.touches[0].clientY : e.clientY) - 50
+            };
+            
+            let color = document.getElementById('colorInput').value;
+            const size = document.getElementById('sizeInput').value;
+
+            if(mode === 'rainbow') { color = `hsl(${hue}, 100%, 50%)`; hue += 5; }
+
+            ctx.lineWidth = size;
+            ctx.strokeStyle = color;
+            ctx.fillStyle = color;
+            ctx.shadowBlur = (mode === 'neon' ? size : 0);
+            ctx.shadowColor = color;
+
+            if(mode === 'spray') {
+                for(let i=0; i<10; i++) {
+                    const r = Math.random() * size;
+                    const a = Math.random() * 2 * Math.PI;
+                    ctx.fillRect(pos.x + r * Math.cos(a), pos.y + r * Math.sin(a), 1, 1);
+                }
+            } else {
+                ctx.lineTo(pos.x, pos.y);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(pos.x, pos.y);
+            }
+
+            if(socket) socket.emit('drawing', { room: currentRoom, x: pos.x, y: pos.y, color, size, mode });
+        }
+
+        function drawRemote(data) {
+            ctx.lineWidth = data.size;
+            ctx.strokeStyle = data.color;
+            ctx.shadowBlur = (data.mode === 'neon' ? data.size : 0);
+            ctx.shadowColor = data.color;
+            ctx.lineTo(data.x, data.y);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(data.x, data.y);
+        }
+
+        function clearCanvas() { if(confirm("Siliyorum?")) ctx.clearRect(0,0,canvas.width,canvas.height); }
+
+        canvas.addEventListener('mousedown', () => { drawing = true; ctx.beginPath(); });
+        canvas.addEventListener('touchstart', (e) => { drawing = true; ctx.beginPath(); e.preventDefault(); }, {passive: false});
+        window.addEventListener('mouseup', () => { drawing = false; ctx.beginPath(); });
+        window.addEventListener('touchend', () => { drawing = false; ctx.beginPath(); });
+        canvas.addEventListener('mousemove', draw);
+        canvas.addEventListener('touchmove', (e) => { draw(e); e.preventDefault(); }, {passive: false});
+    </script>
+</body>
+</html>
